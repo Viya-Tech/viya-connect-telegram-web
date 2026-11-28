@@ -1,7 +1,6 @@
 {
   "services": {
     "telegram-web": {
-      "root": ".",
       "dockerfile": "Dockerfile",
       "port": 8080,
       "public": false,
