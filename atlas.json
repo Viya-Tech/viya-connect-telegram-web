@@ -1,0 +1,15 @@
+{
+  "services": {
+    "telegram-web": {
+      "dockerfile": "Dockerfile",
+      "port": 8080,
+      "public": false,
+      "ports": [
+        {
+          "host": 47108,
+          "container": 8080
+        }
+      ]
+    }
+  }
+}
