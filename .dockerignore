@@ -1,0 +1,31 @@
+node_modules
+**/node_modules
+dist
+coverage
+.git
+**/.git
+# .env is committed and the build needs it (app version, MTProto settings); local ones stay out.
+.env.*
+!.env.local.example
+.claude
+.agents
+.zed
+.idea
+.vscode
+.DS_Store
+**/.DS_Store
+.pnpm-store
+tmp
+certs
+public2
+public3
+stats.html
+stats.json
+test-results
+playwright-report
+blob-report
+*.log
+# The commit SOURCE.md names (Atlas clones with --depth 1, so these are small)
+!.git/HEAD
+!.git/packed-refs
+!.git/refs/heads
