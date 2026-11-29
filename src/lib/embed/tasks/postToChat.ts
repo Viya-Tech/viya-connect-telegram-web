@@ -7,6 +7,7 @@ import type {AppManagers} from '@lib/managers';
 import rootScope, {BroadcastEvents} from '@lib/rootScope';
 import {fromBotApiChatId, isChatOfKind, isGroupChat} from '@lib/embed/tasks/chatIds';
 import {POST_TO_CHAT_ID_WAIT_MS} from '@lib/embed/tasks/constants';
+import {openGroup} from '@lib/embed/tasks/openGroup';
 import type {ChatPosted, ChatPostedReason, PostToChatRequest} from '@lib/embed/types';
 
 const refused = (reason: ChatPostedReason): ChatPosted => ({ok: false, messageId: null, reason});
@@ -82,6 +83,7 @@ async function send(managers: AppManagers, peerId: PeerId, text: string, replyTo
  * The host's `post-to-chat`: the person pressed Send to the group on a task update in the host app, and it goes to the
  * group as them. Telegram's own "Send to …?" confirm, which every Bleno post waits for, isn't shown here: the
  * person has already said Send in the host app, and this tab may be hidden (docked closed) with no one to answer it.
+ * Once every check has passed, the group opens in the tab, then the text is sent there.
  */
 export default async function postToChat(request: PostToChatRequest): Promise<ChatPosted> {
   const managers = bindManagersToSession(rootScope.managers);
@@ -89,6 +91,8 @@ export default async function postToChat(request: PostToChatRequest): Promise<Ch
     const group = await groupOf(managers, request.chatId);
     if(typeof group === 'string') return refused(group);
     const replyToMsgId = await replyToMidOf(managers, group, request.replyToMessageId);
+    // * the person sees it go out: the group opens in the tab (the host has made sure the tab is in sight)
+    await openGroup(group.peerId, replyToMsgId);
     const messageId = await send(managers, group.peerId, request.text, replyToMsgId);
     return {ok: true, messageId, reason: null};
   } catch(err) {

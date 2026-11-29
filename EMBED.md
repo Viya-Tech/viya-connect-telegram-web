@@ -29,6 +29,7 @@ The app runs as the Telegram tab inside a host app, on the same origin. In devel
   - "Add to a task" in a group message's menu sends the host that message (`task-update`): the group, who wrote it, when, its text and the text it replies to. The host shows its own picker of the open tasks of the site linked to that group, and adds the message to the one picked. The tab shows nothing more.
   - When someone posts a task update in the host app with "Send to group", the host asks the tab to post it (`post-to-chat`), and it goes to the group as the Telegram account signed in here, not a bot. There's no "Send to …?" confirm (unlike Bleno's posts): the person already pressed Send in the host app, and the tab may be hidden (docked closed) with no one to answer it.
   - Only while a Telegram account is signed in and unlocked here; otherwise the tab answers `locked`. There's no bot to fall back on. The tab tells the host which it is (`telegram-state`) each time it changes, and whenever the host asks (`state-request`): signed in once the tab is unlocked and the account's chats are up, signed out when the tab locks, gets stuck opening, logs out of Telegram (or the phone ends the session), or opens on Telegram's sign-in screen.
+  - Once every check has passed, the tab opens the group (as a click on it in the chat list does; a forum in its all-messages view, at the replied-to message for a reply) and then sends, so the person watches the message arrive. An open group isn't opened again. The opening is only to see it: the post goes out even if it fails, and waits for it 1.5 s at most.
   - A post can answer a message of the group (`replyToMessageId`, its server id): it goes as a reply to it. Not in a basic group since upgraded, whose old messages its supergroup doesn't have: there it goes as a plain post. Every Telegram tab of the browser gets the request (the channel reaches them all); the first to take its Web Lock answers it, so nothing is posted twice. A locked tab waits half a second first, so a signed-in tab answers.
 
 ## Files
@@ -36,7 +37,7 @@ The app runs as the Telegram tab inside a host app, on the same origin. In devel
   - `src/lib/embed/`: `constants.ts`, `types.ts`, `bridge.ts` (messages to and from the host), `tabLock.tsx`, `steps.ts` (time limits and `[EMBED]` logs), `resetTab.ts`, `proof.ts`
   - `src/lib/embed/bleno/`: `blenoMode.ts` (the swap, the card and every flow, as RxJS streams), `sheetChannel.ts` (the frame's messages, checked), `chatContext.ts`, `chatFile.ts`, `fileRules.ts`, `postBack.ts`, `blenoHelper.ts` (the @ row), `blenoLogo.ts`, `blenoUrls.ts`, `trigger.ts`, `typedInput.ts` (whether a change was typed: the editor's own input event doesn't say), `constants.ts`, `types.ts`, `blenoMode.module.scss`
   - `src/lib/embed/clipText.ts` (text cut to a length, for Bleno and the tasks), `telegramState.ts` (what the host is told of the account, once per change)
-  - `src/lib/embed/tasks/`: `taskUpdate.ts` ("Add to a task"), `postToChat.ts` (the host's posts, as the account), `answerInOneTab.ts` (one tab answers), `hostRequests.ts` (`post-to-chat` and `state-request`, checked), `chatIds.ts` (Bot API chat ids, both ways), `constants.ts`
+  - `src/lib/embed/tasks/`: `taskUpdate.ts` ("Add to a task"), `postToChat.ts` (the host's posts, as the account), `answerInOneTab.ts` (one tab answers), `hostRequests.ts` (`post-to-chat` and `state-request`, checked), `openGroup.ts` (the group opens before a post), `chatIds.ts` (Bot API chat ids, both ways), `constants.ts`
   - `src/components/embed/lockedScreen.*`
   - `src/tests/embedBleno.test.ts`, `src/tests/embedTabLock.test.ts`, `src/tests/embedTasks.test.ts`, `e2e/chatInputEditorBlenoTyping.spec.ts` (the editor suite: typing reaches the box as a trusted event before the editor's own)
 - **Changed:**
@@ -48,7 +49,7 @@ The app runs as the Telegram tab inside a host app, on the same origin. In devel
   - `src/components/chat/contextMenu.ts`: "Add to Bleno" and "Add to a task"
   - `src/lang.ts`: the `Embed.*` and `Bleno.*` strings
   - `src/env.d.ts`, `package.json` (`rxjs`)
-  - `scripts/import-graph.budget.json`: the new modules on the boot path (`reloadPage` 437: +6 for the tasks and the Telegram state, on top of 431 the Bleno modules had already reached)
+  - `scripts/import-graph.budget.json`: the new modules on the boot path (`reloadPage` 439: +8 for the tasks, the Telegram state and opening the group (which puts `chatType.ts` on the path too), on top of 431 the Bleno modules had already reached)
 
 ## The sheet protocol
 The tab talks only to its own sheet frame: it posts with the sheet's origin as the target, and takes a message only from that frame's window, from that origin, with `source: "bleno-sheet"`, every field checked (`parseSheetMessage`). Its own messages carry `source: "telegram"`.
@@ -77,7 +78,7 @@ They go the way `session` does: the tab takes the host's only with `source: "hos
 | tab → host | `task-update` | `chat: {id, title}`, `message: {id, sender, senderUsername, date, text, replyToText}`: `sender` the writer's name (`''` when unknown), `date` unix seconds, `text` the text or caption cut to 4,000 characters (with …), `replyToText` the replied-to text cut to 300, or null |
 | tab → host | `telegram-state` | `signedIn`, `account: {id, username, firstName}` (the Telegram account, `username` null when it has none) when signed in, null when not. Sent on each change, never the same state twice in a row |
 | host → tab | `state-request` | none: the tab answers with its `telegram-state`, or nothing while it's still opening (it sends one as soon as it knows) |
-| host → tab | `post-to-chat` | `requestId`, `chatId`, `text` (1 to 4,096 characters, not blank), `replyToMessageId` (optional: a server message id in that group, a positive integer, or null) |
+| host → tab | `post-to-chat` | `requestId`, `chatId`, `text` (1 to 4,096 characters, not blank), `replyToMessageId` (optional: a server message id in that group, a positive integer, or null). Opens the group, then sends |
 | tab → host | `chat-posted` | `requestId`, `ok`, `messageId` (the sent message's server id, or null when it doesn't show within 3 s), `reason`: null when `ok`, else `locked` (no account signed in and unlocked here), `no-chat` (an id the account doesn't have, or a group it left or was removed from), `not-group` (a private chat or a broadcast channel) or `failed` (Telegram refused it or the send failed) |
 
 A basic group since upgraded is followed to its supergroup; a forum gets the post in its General topic.

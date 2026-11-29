@@ -20,3 +20,5 @@ export const POST_TO_CHAT_LOCK_HOLD_MS = 60_000;
 export const POST_TO_CHAT_LOCKED_DELAY_MS = 500;
 /** After the send, how long to wait for the sent message's server id before answering without it. */
 export const POST_TO_CHAT_ID_WAIT_MS = 3000;
+/** How long a post waits for its group to open in the tab before it goes anyway (the opening is only to see it). */
+export const POST_TO_CHAT_OPEN_WAIT_MS = 1500;

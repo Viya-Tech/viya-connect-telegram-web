@@ -4,6 +4,8 @@ import clipText from '@lib/embed/clipText';
 import {fromBotApiChatId, isChatOfKind, isGroupChat, toBotApiChatId} from '@lib/embed/tasks/chatIds';
 import {POST_TO_CHAT_TEXT_MAX} from '@lib/embed/tasks/constants';
 import {parseHostRequest, parsePostToChat} from '@lib/embed/tasks/hostRequests';
+import {needsOpening} from '@lib/embed/tasks/openGroup';
+import {ChatType} from '@components/chat/chatType';
 import {createTelegramStateReporter, isSameTelegramState, SIGNED_OUT} from '@lib/embed/telegramState';
 import type {TelegramState} from '@lib/embed/types';
 
@@ -175,5 +177,27 @@ describe('Embedded tab: the Telegram state the host is told', () => {
     // * an answer counts as told: the same state set again isn't sent
     reporter.set(signedIn());
     expect(send).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Embedded tab: opening the group a post goes to', () => {
+  const group = -1234567890;
+
+  it('opens it when the tab shows another chat, a topic, a search or nothing', () => {
+    expect(needsOpening(undefined, group)).toBe(true);
+    expect(needsOpening({peerId: 0}, group)).toBe(true);
+    expect(needsOpening({peerId: -42, type: ChatType.Chat}, group)).toBe(true);
+    expect(needsOpening({peerId: group, threadId: 7, type: ChatType.Chat}, group)).toBe(true);
+    expect(needsOpening({peerId: group, type: ChatType.Search}, group)).toBe(true);
+    expect(needsOpening({peerId: group, type: ChatType.Scheduled}, group)).toBe(true);
+  });
+
+  it('leaves it be when the group is open already', () => {
+    expect(needsOpening({peerId: group, type: ChatType.Chat}, group)).toBe(false);
+    expect(needsOpening({peerId: group}, group)).toBe(false);
+  });
+
+  it('moves to the replied-to message even in the open group', () => {
+    expect(needsOpening({peerId: group, type: ChatType.Chat}, group, 4294967300)).toBe(true);
   });
 });
