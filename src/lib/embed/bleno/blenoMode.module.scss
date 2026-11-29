@@ -64,6 +64,13 @@
   color-scheme: normal;
 }
 
+// * "Add to Bleno" in a message's menu: Bleno's mark where Telegram draws its icon glyphs
+.menuLogo {
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0.125rem;
+}
+
 .logo {
   display: block;
   flex: 0 0 auto;

@@ -12,8 +12,6 @@ export const TRAILING_AT_TOKEN = /(^|\s)@\S*$/;
 /** Where the sheet loads from (VITE_EMBED_BLENO_URL: the host build's Bleno, `/apps/bleno/` by default). */
 export const BLENO_BASE_URL = import.meta.env.VITE_EMBED_BLENO_URL || '/apps/bleno/';
 export const BLENO_SHEET_PATH = 'sheet';
-/** Bleno's logo, served by Bleno itself, beside its sheet. */
-export const BLENO_LOGO_PATH = 'bleno.svg';
 /** `source` on the sheet's messages, and on the tab's to it. */
 export const SHEET_SOURCE = 'bleno-sheet';
 export const TAB_SOURCE = 'telegram';
