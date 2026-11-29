@@ -72,11 +72,25 @@ export type TelegramState =
   | {signedIn: true, account: TelegramAccount}
   | {signedIn: false, account: null};
 
+/** A link the post ends with: `text` shown, tappable, opening `url` (http or https). */
+export type PostLink = {text: string, url: string};
+
+/** A file the post carries, sent in the order given. */
+export type PostFile = {name: string, mimeType: string, blob: Blob};
+
 /**
  * The host asks to post `text` into the group `chatId` as the Telegram account signed in to this tab, as a reply to
- * the message `replyToMessageId` (a server id in that group) when it's set.
+ * the message `replyToMessageId` (a server id in that group) when it's set, ending with `link` and followed by
+ * `files` when there are any.
  */
-export type PostToChatRequest = {requestId: string, chatId: string, text: string, replyToMessageId: number | null};
+export type PostToChatRequest = {
+  requestId: string,
+  chatId: string,
+  text: string,
+  replyToMessageId: number | null,
+  link: PostLink | null,
+  files: PostFile[]
+};
 
 export type ChatPostedReason = 'locked' | 'no-chat' | 'not-group' | 'failed';
 

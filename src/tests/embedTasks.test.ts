@@ -2,7 +2,11 @@ import {describe, expect, it, vi} from 'vitest';
 import type {Chat} from '@layer';
 import clipText from '@lib/embed/clipText';
 import {fromBotApiChatId, isChatOfKind, isGroupChat, toBotApiChatId} from '@lib/embed/tasks/chatIds';
-import {POST_TO_CHAT_TEXT_MAX} from '@lib/embed/tasks/constants';
+import {
+  POST_FILE_MAX_BYTES, POST_FILES_MAX, POST_FILES_TOTAL_MAX_BYTES, POST_LINK_TEXT_MAX, POST_LINK_URL_MAX,
+  POST_TO_CHAT_TEXT_MAX
+} from '@lib/embed/tasks/constants';
+import {canLinkUrl, composePostText, planPost, postFileKind} from '@lib/embed/tasks/postContent';
 import {parseHostRequest, parsePostToChat} from '@lib/embed/tasks/hostRequests';
 import {needsOpening} from '@lib/embed/tasks/openGroup';
 import {ChatType} from '@components/chat/chatType';
@@ -74,7 +78,9 @@ describe('Embedded tab: the host\'s post-to-chat', () => {
   const request = {source: 'host', id: 'm1', type: 'post-to-chat', requestId: 'r1', chatId: '-1001234567890', text: 'Slab poured'};
 
   it('keeps a well-formed request, and only its fields', () => {
-    expect(parsePostToChat(request)).toEqual({requestId: 'r1', chatId: '-1001234567890', text: 'Slab poured', replyToMessageId: null});
+    expect(parsePostToChat(request)).toEqual({
+      requestId: 'r1', chatId: '-1001234567890', text: 'Slab poured', replyToMessageId: null, link: null, files: []
+    });
     expect(parsePostToChat({...request, text: 'x'.repeat(POST_TO_CHAT_TEXT_MAX)})?.text.length).toBe(POST_TO_CHAT_TEXT_MAX);
   });
 
@@ -132,7 +138,7 @@ describe('Embedded tab: the host\'s requests', () => {
     expect(parseHostRequest({source: 'host', id: 'm2', type: 'state-request'})).toEqual({type: 'state-request'});
     expect(parseHostRequest({type: 'post-to-chat', requestId: 'r', chatId: '-1', text: 'hi'})).toEqual({
       type: 'post-to-chat',
-      request: {requestId: 'r', chatId: '-1', text: 'hi', replyToMessageId: null}
+      request: {requestId: 'r', chatId: '-1', text: 'hi', replyToMessageId: null, link: null, files: []}
     });
     expect(parseHostRequest({type: 'post-to-chat', requestId: 'r', chatId: '-1', text: ''})).toBe(undefined);
     expect(parseHostRequest({type: 'session'})).toBe(undefined);
@@ -199,5 +205,108 @@ describe('Embedded tab: opening the group a post goes to', () => {
 
   it('moves to the replied-to message even in the open group', () => {
     expect(needsOpening({peerId: group, type: ChatType.Chat}, group, 4294967300)).toBe(true);
+  });
+});
+
+describe('Embedded tab: a post\'s link and files', () => {
+  const request = {type: 'post-to-chat', requestId: 'r1', chatId: '-1001234567890', text: 'Slab poured'};
+  const link = {text: '— T-122 Confirm the cement delivery', url: 'https://viya.example/tasks/122'};
+  // * a Blob that says it's this big, without the bytes
+  const sized = (size: number) => {
+    const blob = new Blob(['x']);
+    Object.defineProperty(blob, 'size', {value: size});
+    return blob;
+  };
+  const file = (size = 10, mimeType = 'image/jpeg') => ({name: 'site.jpg', mimeType, blob: sized(size)});
+
+  it('takes a link, its text trimmed', () => {
+    expect(parsePostToChat({...request, link})?.link).toEqual(link);
+    expect(parsePostToChat({...request, link: {...link, text: '  T-1  '}})?.link.text).toBe('T-1');
+    expect(parsePostToChat({...request, link: {...link, url: 'http://localhost:5173/tasks/1'}})?.link.url).toBe('http://localhost:5173/tasks/1');
+    expect(parsePostToChat({...request, link: null})?.link).toBe(null);
+  });
+
+  it('drops one whose link is malformed', () => {
+    for(const bad of [
+      'https://viya.example', {text: 'T-1'}, {url: link.url}, {...link, text: 7}, {...link, url: 7}, {...link, text: ' '},
+      {...link, text: 'two\nlines'}, {...link, text: 'x'.repeat(POST_LINK_TEXT_MAX + 1)},
+      {...link, url: 'https://viya.example/' + 'x'.repeat(POST_LINK_URL_MAX)}, {...link, url: 'javascript:alert(1)'},
+      {...link, url: 'ftp://viya.example/a'}, {...link, url: 'viya.example/tasks'}
+    ]) {
+      expect(parsePostToChat({...request, link: bad}), JSON.stringify(bad)).toBe(undefined);
+    }
+    expect(parsePostToChat({...request, link: {...link, text: 'x'.repeat(POST_LINK_TEXT_MAX)}})).toBeTruthy();
+  });
+
+  it('takes up to ten files within the limits, in order', () => {
+    const files = [file(1), {name: 'note.ogg', mimeType: 'audio/ogg', blob: sized(2)}];
+    expect(parsePostToChat({...request, files})?.files).toEqual(files);
+    expect(parsePostToChat({...request, files: []})?.files).toEqual([]);
+    expect(parsePostToChat({...request, files: null})?.files).toEqual([]);
+    expect(parsePostToChat({...request, files: Array.from({length: POST_FILES_MAX}, () => file())})?.files).toHaveLength(POST_FILES_MAX);
+    expect(parsePostToChat({...request, files: [file(POST_FILE_MAX_BYTES), file(POST_FILE_MAX_BYTES)]})).toBeTruthy();
+  });
+
+  it('drops one whose files are malformed, too many or too big', () => {
+    for(const files of [
+      'site.jpg', {0: file()}, [null], [{...file(), name: ''}], [{...file(), name: 7}], [{...file(), mimeType: undefined}],
+      [{...file(), blob: 'bytes'}], [{...file(), blob: new ArrayBuffer(4)}],
+      Array.from({length: POST_FILES_MAX + 1}, () => file()),
+      [file(POST_FILE_MAX_BYTES + 1)],
+      [file(POST_FILE_MAX_BYTES), file(POST_FILE_MAX_BYTES), file(1)],
+      [file(POST_FILES_TOTAL_MAX_BYTES / 2), file(POST_FILES_TOTAL_MAX_BYTES / 2 + 1)]
+    ]) {
+      expect(parsePostToChat({...request, files})).toBe(undefined);
+    }
+  });
+});
+
+describe('Embedded tab: how a post goes out', () => {
+  const link = {text: '— T-122 Cement', url: 'https://viya.example/tasks/122'};
+
+  it('sends the host\'s text as it is, its link as tappable text on the last line', () => {
+    expect(composePostText('  Slab **poured**  ', null, true)).toEqual({text: 'Slab **poured**', entities: []});
+    expect(composePostText('Slab poured', link, true)).toEqual({
+      text: 'Slab poured\n— T-122 Cement',
+      entities: [{_: 'messageEntityTextUrl', offset: 12, length: 14, url: link.url}]
+    });
+  });
+
+  it('counts the link\'s place in UTF-16 code units, as Telegram does', () => {
+    const {text, entities: [entity]} = composePostText('Done 👍', {text: '📋 T-1', url: link.url}, true);
+    expect(entity).toMatchObject({offset: 8, length: 6});
+    expect(text.slice(entity.offset, entity.offset + entity.length)).toBe('📋 T-1');
+  });
+
+  it('puts the url beside the text when it can\'t be a link', () => {
+    expect(composePostText('Slab poured', link, false)).toEqual({text: `Slab poured\n— T-122 Cement ${link.url}`, entities: []});
+  });
+
+  it('links only urls Telegram takes', () => {
+    expect(canLinkUrl('https://viya.example/tasks/1')).toBe(true);
+    expect(canLinkUrl('http://app.viya.co.in')).toBe(true);
+    for(const url of ['http://localhost:5173/t/1', 'http://viya.localhost/t', 'http://192.168.1.4:5173/', 'http://[::1]/',
+      'http://intranet/t', 'http://printer.local/', 'not a url']) {
+      expect(canLinkUrl(url), url).toBe(false);
+    }
+  });
+
+  it('sends images as photos, Ogg voice notes as voice, other audio as audio, the rest as documents', () => {
+    expect(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'IMAGE/JPEG'].map(postFileKind)).toEqual(Array(5).fill('photo'));
+    expect(postFileKind('audio/ogg')).toBe('voice');
+    expect(postFileKind('audio/ogg; codecs=opus')).toBe('voice');
+    expect(postFileKind('audio/webm')).toBe('audio');
+    expect(postFileKind('audio/mpeg')).toBe('audio');
+    for(const type of ['application/pdf', 'video/mp4', 'image/heic', 'image/svg+xml', '']) {
+      expect(postFileKind(type), type).toBe('document');
+    }
+  });
+
+  it('puts the text on the first file when it fits a caption, else before the files', () => {
+    expect(planPost(5000, 0, 1024)).toBe('text');
+    expect(planPost(10, 0, 1024)).toBe('text');
+    expect(planPost(1024, 3, 1024)).toBe('caption');
+    expect(planPost(1025, 1, 1024)).toBe('text-then-files');
+    expect(planPost(3000, 1, 4096)).toBe('caption');
   });
 });

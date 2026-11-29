@@ -571,6 +571,8 @@ type SendFileArgs = MessageSendingParams & SendFileDetails & Partial<{
   groupId: string,
   caption: string,
   entities: MessageEntity[],
+  // * the caption as it is, with only the entities given: no markdown read out of it
+  noMarkdown: boolean,
   background: boolean,
   clearDraft: boolean,
   noSound: boolean,
@@ -3224,7 +3226,9 @@ export class AppMessagesManager extends AppManager {
         optional: boolean
       }>,
       // * a part of a longer text: text whatever it holds (a part that is a die alone is not sent as one)
-      splitPart: boolean
+      splitPart: boolean,
+      // * the text as it is, with only the entities given: no markdown read out of it
+      noMarkdown: boolean
     }>
   ): Promise<void> {
     let {peerId, text} = options;
@@ -3268,7 +3272,7 @@ export class AppMessagesManager extends AppManager {
 
       const {receiverId, replyTo: ephemeralReplyTo} = ephemeralContext;
       let entities = options.entities;
-      if(!options.viaBotId && !richMessage) {
+      if(!options.viaBotId && !richMessage && !options.noMarkdown) {
         [text, entities] = parseMarkdown(text, entities);
       }
 
@@ -3330,7 +3334,7 @@ export class AppMessagesManager extends AppManager {
       originalEntities;
     // * the part's own entities as they come, to send it again with: parseMarkdown moves the ones it is given
     const partEntities = copy(entities);
-    if(!options.viaBotId && !richMessage) {
+    if(!options.viaBotId && !richMessage && !options.noMarkdown) {
       [text, entities] = parseMarkdown(text, entities);
     }
 
@@ -3592,7 +3596,7 @@ export class AppMessagesManager extends AppManager {
     let caption = options.caption || '';
 
     let entities = options.entities || [];
-    if(caption) {
+    if(caption && !options.noMarkdown) {
       [caption, entities] = parseMarkdown(caption, entities);
     }
 

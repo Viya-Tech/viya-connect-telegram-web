@@ -1,5 +1,8 @@
-import {POST_TO_CHAT_TEXT_MAX} from '@lib/embed/tasks/constants';
-import type {PostToChatRequest} from '@lib/embed/types';
+import {
+  POST_FILE_MAX_BYTES, POST_FILES_MAX, POST_FILES_TOTAL_MAX_BYTES, POST_LINK_TEXT_MAX, POST_LINK_URL_MAX,
+  POST_TO_CHAT_TEXT_MAX
+} from '@lib/embed/tasks/constants';
+import type {PostFile, PostLink, PostToChatRequest} from '@lib/embed/types';
 
 /** What the host asks of the tab, besides its `session`. */
 export type HostRequest =
@@ -7,6 +10,38 @@ export type HostRequest =
   | {type: 'state-request'};
 
 const isString = (value: unknown): value is string => typeof value === 'string';
+
+/** A link: null when there's none; undefined when it's malformed (blank or multi-line text, no http(s) url, too long). */
+function readLink(value: any): PostLink | null | undefined {
+  if(value === undefined || value === null) return null;
+  const {text, url} = value;
+  if(!isString(text) || !isString(url)) return;
+  if(!text.trim() || text.length > POST_LINK_TEXT_MAX || /[\r\n]/.test(text) || url.length > POST_LINK_URL_MAX) return;
+  try {
+    const {protocol} = new URL(url);
+    if(protocol !== 'http:' && protocol !== 'https:') return;
+  } catch(err) {
+    return;
+  }
+
+  return {text: text.trim(), url};
+}
+
+/** The files: none when there are none; undefined when one is malformed or there are too many, or too much. */
+function readFiles(value: any): PostFile[] | undefined {
+  if(value === undefined || value === null) return [];
+  if(!Array.isArray(value) || value.length > POST_FILES_MAX) return;
+  const files: PostFile[] = [];
+  let total = 0;
+  for(const file of value) {
+    const {name, mimeType, blob} = file ?? {};
+    if(!isString(name) || !name || !isString(mimeType) || !(blob instanceof Blob)) return;
+    if(blob.size > POST_FILE_MAX_BYTES || (total += blob.size) > POST_FILES_TOTAL_MAX_BYTES) return;
+    files.push({name, mimeType, blob});
+  }
+
+  return files;
+}
 
 /** A server message id, or null when there's none; undefined when it's no valid id. */
 function readMessageId(value: unknown): number | null | undefined {
@@ -25,8 +60,10 @@ export function parsePostToChat(data: any): PostToChatRequest | undefined {
   // * Telegram sends nothing for blank text
   if(!text.trim() || text.length > POST_TO_CHAT_TEXT_MAX) return;
   const replyToMessageId = readMessageId(data.replyToMessageId);
-  if(replyToMessageId === undefined) return;
-  return {requestId, chatId, text, replyToMessageId};
+  const link = readLink(data.link);
+  const files = readFiles(data.files);
+  if(replyToMessageId === undefined || link === undefined || !files) return;
+  return {requestId, chatId, text, replyToMessageId, link, files};
 }
 
 /** One of the host's requests, well-formed, or undefined. */
