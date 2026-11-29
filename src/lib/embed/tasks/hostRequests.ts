@@ -1,5 +1,5 @@
 import {
-  POST_FILE_MAX_BYTES, POST_FILES_MAX, POST_FILES_TOTAL_MAX_BYTES, POST_LINK_TEXT_MAX, POST_LINK_URL_MAX,
+  MESSAGE_ID_MAX, POST_FILE_MAX_BYTES, POST_FILES_MAX, POST_FILES_TOTAL_MAX_BYTES, POST_LINK_TEXT_MAX, POST_LINK_URL_MAX,
   POST_TO_CHAT_TEXT_MAX
 } from '@lib/embed/tasks/constants';
 import type {PostFile, PostLink, PostToChatRequest} from '@lib/embed/types';
@@ -43,10 +43,10 @@ function readFiles(value: any): PostFile[] | undefined {
   return files;
 }
 
-/** A server message id, or null when there's none; undefined when it's no valid id. */
+/** A server message id (1 to 2^31-1), or null when there's none; undefined when it's no valid id. */
 function readMessageId(value: unknown): number | null | undefined {
   if(value === undefined || value === null) return null;
-  return Number.isSafeInteger(value) && (value as number) > 0 ? value as number : undefined;
+  return Number.isInteger(value) && (value as number) > 0 && (value as number) <= MESSAGE_ID_MAX ? value as number : undefined;
 }
 
 /**

@@ -93,9 +93,12 @@ async function sendPost(target: PostTarget, request: PostToChatRequest): Promise
  * The host's `post-to-chat`: the person pressed Send to the group on a task update in the host app, and it goes to the
  * group as them. Telegram's own "Send to …?" confirm, which every Bleno post waits for, isn't shown here: the
  * person has already said Send in the host app, and this tab may be hidden (docked closed) with no one to answer it.
- * Once every check has passed, the group opens in the tab, then the post (text, link, files) is sent there.
+ * Only as `accountId`, the account posting was let for. Once every check has passed, the group opens in the tab,
+ * then the post (text, link, files) is sent there.
  */
-export default async function postToChat(request: PostToChatRequest): Promise<ChatPosted> {
+export default async function postToChat(request: PostToChatRequest, accountId: string): Promise<ChatPosted> {
+  // * posting was let for `accountId`: another account here now waits for its own check
+  if(String(rootScope.myId) !== accountId) return refused('locked');
   const managers = bindManagersToSession(rootScope.managers);
   try {
     const group = await groupOf(managers, request.chatId);

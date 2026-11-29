@@ -40,6 +40,7 @@ import {blenoModeOf} from '@lib/embed/bleno/blenoMode';
 import {blenoLogo} from '@lib/embed/bleno/blenoLogo';
 import blenoStyles from '@lib/embed/bleno/blenoMode.module.scss';
 import {sendTaskUpdate} from '@lib/embed/tasks/taskUpdate';
+import {isOnServer} from '@lib/embed/tasks/taskMessage';
 import {NULL_PEER_ID, REPLIES_PEER_ID, SERVICE_PEER_ID} from '@appManagers/constants';
 import {MessagesStorageKey, MyMessage} from '@appManagers/appMessagesManager';
 import replaceContent from '@helpers/dom/replaceContent';
@@ -1110,7 +1111,9 @@ export default class ChatContextMenu {
       text: 'Embed.Task.Add',
       onClick: () => sendTaskUpdate(this.chat.managers, {peerId: this.chat.peerId, isChannel: this.chat.isChannel}, this.message as Message.message),
       verify: () => IS_EMBEDDED &&
-        this.message?._ === 'message' &&
+        isOnServer(this.message) &&
+        // * protected content stays in Telegram, as with Copy and Forward
+        !this.noForwards &&
         this.peerId === this.chat.peerId &&
         this.chat.isAnyGroup &&
         !this.chat.isMonoforum &&

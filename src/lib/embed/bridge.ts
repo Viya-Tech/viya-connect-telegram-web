@@ -1,11 +1,9 @@
 import {Observable} from 'rxjs';
 import {hotEffect} from '@helpers/hotModule';
 import {randomLong} from '@helpers/random';
-import pause from '@helpers/schedulers/pause';
 
 import {TELEGRAM_SOURCE, HOST_CHANNEL, HOST_ORIGINS, HOST_SEEN_IDS_LIMIT, HOST_SOURCE, IS_EMBEDDED} from '@lib/embed/constants';
-import answerInOneTab from '@lib/embed/tasks/answerInOneTab';
-import {POST_TO_CHAT_LOCKED_DELAY_MS} from '@lib/embed/tasks/constants';
+import {isFromHostWindow} from '@lib/embed/hostWindow';
 import {parseHostRequest} from '@lib/embed/tasks/hostRequests';
 import {createTelegramStateReporter} from '@lib/embed/telegramState';
 import type {ChatPosted, HostOutgoing, HostSession, PostToChatRequest, TelegramState} from '@lib/embed/types';
@@ -21,7 +19,7 @@ let lastSession: HostSession;
 let postToChatHandler: PostToChatHandler;
 
 /** Whether a Telegram account is signed in and unlocked here, as the host was told. */
-const telegramState = createTelegramStateReporter((state) => sendToHost({type: 'telegram-state', ...state}));
+const telegramState = createTelegramStateReporter((state) => sendToHostWindow({type: 'telegram-state', ...state}));
 
 const LOCKED: ChatPosted = {ok: false, messageId: null, reason: 'locked'};
 const FAILED: ChatPosted = {ok: false, messageId: null, reason: 'failed'};
@@ -60,20 +58,23 @@ function onSession(data: any) {
   listeners.forEach((listener) => listener(session));
 }
 
-/** One tab of the browser answers; a locked one waits a moment first, so a signed-in tab gets to answer. */
+/** Only the host's own window asks, so only this tab answers: posted as the account, or "locked". */
 async function onPostToChat(request: PostToChatRequest) {
-  if(!postToChatHandler) await pause(POST_TO_CHAT_LOCKED_DELAY_MS);
-  // * read when the tab answers: it may have been unlocked meanwhile
-  const answer = () => postToChatHandler ? postToChatHandler(request) : Promise.resolve(LOCKED);
-  const posted = await answerInOneTab(request.requestId, answer).catch((): ChatPosted => FAILED);
-  if(posted) sendToHost({type: 'chat-posted', requestId: request.requestId, ...posted});
+  const handler = postToChatHandler;
+  const posted = await (handler ? handler(request) : Promise.resolve(LOCKED)).catch((): ChatPosted => FAILED);
+  sendToHostWindow({type: 'chat-posted', requestId: request.requestId, ...posted});
 }
 
-const HOST_TYPES = new Set(['session', 'post-to-chat', 'state-request']);
+/** What the host asks of the tab: only from its own window, never over the channel, which any page of the origin has. */
+const HOST_REQUESTS = new Set(['post-to-chat', 'state-request']);
 
-/** Only the host app's own `session`, `post-to-chat` and `state-request` messages, from its origin, each once. */
-function onMessage(data: any) {
-  if(data?.source !== HOST_SOURCE || typeof data.id !== 'string' || !HOST_TYPES.has(data.type)) return;
+/**
+ * Only the host app's own messages, each once: `session` from a trusted origin or the channel (a sign-out reaches
+ * every tab), `post-to-chat` and `state-request` only from the host's own window.
+ */
+function onMessage(data: any, fromHostWindow: boolean) {
+  if(data?.source !== HOST_SOURCE || typeof data.id !== 'string') return;
+  if(data.type !== 'session' && !(HOST_REQUESTS.has(data.type) && fromHostWindow)) return;
   if(!firstDelivery(data.id)) return;
 
   if(data.type === 'session') {
@@ -90,9 +91,9 @@ function onMessage(data: any) {
 
 hotEffect(import.meta.hot, () => {
   const onWindowMessage = (event: MessageEvent) => {
-    if(HOST_ORIGINS.has(event.origin)) onMessage(event.data);
+    if(HOST_ORIGINS.has(event.origin)) onMessage(event.data, isFromHostWindow(event, hostWindows(), HOST_ORIGINS));
   };
-  const onChannelMessage = (event: MessageEvent) => onMessage(event.data);
+  const onChannelMessage = (event: MessageEvent) => onMessage(event.data, false);
 
   window.addEventListener('message', onWindowMessage);
   channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(HOST_CHANNEL);
@@ -114,17 +115,30 @@ function hostTargetOrigins(): string[] {
   return parent && HOST_ORIGINS.has(parent) ? [parent] : [...HOST_ORIGINS];
 }
 
+/** The host app's own windows: the frame's parent, and the popup's opener. */
+function hostWindows(): Window[] {
+  return [window.parent !== window ? window.parent : undefined, window.opener as Window].filter(Boolean);
+}
+
+function postToHostWindows(payload: object) {
+  for(const target of hostWindows()) {
+    try {
+      hostTargetOrigins().forEach((origin) => target.postMessage(payload, origin));
+    } catch(err) {
+      // * the opener navigated away or closed
+    }
+  }
+}
+
+/** Only to the frame's parent or the popup's opener: what no other page of the origin may read (a message, an account). */
+export function sendToHostWindow(message: HostOutgoing) {
+  postToHostWindows({source: TELEGRAM_SOURCE, id: randomLong(), ...message});
+}
+
 /** To the frame's parent or the popup's opener, and the channel: the host app drops the copy it already has. */
 export function sendToHost(message: HostOutgoing) {
   const payload = {source: TELEGRAM_SOURCE, id: randomLong(), ...message};
-  for(const target of [window.parent !== window ? window.parent : undefined, window.opener as Window]) {
-    try {
-      hostTargetOrigins().forEach((origin) => target?.postMessage(payload, origin));
-    } catch(err) {
-      // * the opener navigated away or closed: the channel still carries it
-    }
-  }
-
+  postToHostWindows(payload);
   channel?.postMessage(payload);
 }
 

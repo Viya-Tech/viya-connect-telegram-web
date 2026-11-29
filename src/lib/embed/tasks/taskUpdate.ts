@@ -2,7 +2,7 @@ import type {Message, MessageReplyHeader} from '@layer';
 import type {AppManagers} from '@lib/managers';
 import getServerMessageId from '@appManagers/utils/messageId/getServerMessageId';
 import getPeerTitle from '@components/wrappers/getPeerTitle';
-import {sendToHost} from '@lib/embed/bridge';
+import {sendToHostWindow} from '@lib/embed/bridge';
 import clipText from '@lib/embed/clipText';
 import {toBotApiChatId} from '@lib/embed/tasks/chatIds';
 import {TASK_REPLY_TEXT_MAX, TASK_TEXT_MAX} from '@lib/embed/tasks/constants';
@@ -18,10 +18,14 @@ function isReply(message: Message.message) {
   return !replyTo.pFlags.forum_topic || !!replyTo.reply_to_top_id;
 }
 
-/** The text of the message it replies to (fetched when it isn't here), or the part it quotes; null when unknown. */
+/**
+ * The text of the message it replies to (fetched when it isn't here), or the part it quotes; null when unknown, or
+ * when that message is protected (no copying, as for Copy and Forward).
+ */
 async function replyToTextOf(managers: AppManagers, message: Message.message): Promise<string | null> {
   if(!isReply(message)) return null;
   const replied = await managers.appMessagesManager.fetchMessageReplyTo(message).catch((): undefined => undefined);
+  if(replied && !(await managers.appMessagesManager.canForward(replied as Message.message))) return null;
   const text = (replied as Message.message)?._ === 'message' && (replied as Message.message).message ||
     (message.reply_to as MessageReplyHeader.messageReplyHeader).quote_text;
   return text ? clipText(text, TASK_REPLY_TEXT_MAX) : null;
@@ -53,5 +57,5 @@ export async function taskUpdateOf(managers: AppManagers, group: TaskGroup, mess
 
 /** Hands the message to the host app, which asks which of the site's open tasks it goes on. */
 export async function sendTaskUpdate(managers: AppManagers, group: TaskGroup, message: Message.message) {
-  sendToHost(await taskUpdateOf(managers, group, message));
+  sendToHostWindow(await taskUpdateOf(managers, group, message));
 }

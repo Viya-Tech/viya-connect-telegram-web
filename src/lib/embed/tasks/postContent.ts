@@ -1,5 +1,6 @@
 import type {MessageEntity} from '@layer';
-import {POST_PHOTO_TYPES, POST_VOICE_TYPES} from '@lib/embed/tasks/constants';
+import clipText from '@lib/embed/clipText';
+import {POST_PHOTO_TYPES, POST_TO_CHAT_TEXT_MAX, POST_VOICE_TYPES} from '@lib/embed/tasks/constants';
 import type {PostLink} from '@lib/embed/types';
 
 /** A post's text as sent: the host's text as it is, and only the entities the tab made. */
@@ -16,17 +17,19 @@ export type PostPlan = 'text' | 'caption' | 'text-then-files';
 
 /**
  * The host's text, then its link on a line of its own. `asTextUrl`: the link's text is tappable and opens the url
- * (an entity over it, its offsets in UTF-16 code units as Telegram counts them); else it's `<text> <url>`.
+ * (an entity over it, its offsets in UTF-16 code units as Telegram counts them); else it's `<text> <url>`. Never
+ * longer than one message (`max`, in UTF-16 code units): the host's text is cut (with …) to leave the link its line,
+ * so Telegram never splits it.
  */
-export function composePostText(text: string, link: PostLink | null, asTextUrl: boolean): PostText {
-  const body = text.trim();
+export function composePostText(text: string, link: PostLink | null, asTextUrl: boolean, max = POST_TO_CHAT_TEXT_MAX): PostText {
+  const linkLine = !link ? '' : asTextUrl ? link.text : `${link.text} ${link.url}`;
+  const body = clipText(text.trim(), link ? max - 1 - linkLine.length : max);
   if(!link) return {text: body, entities: []};
-  if(!asTextUrl) return {text: `${body}\n${link.text} ${link.url}`, entities: []};
+  if(!asTextUrl) return {text: `${body}\n${linkLine}`, entities: []};
 
-  const offset = body.length + 1;
   return {
-    text: `${body}\n${link.text}`,
-    entities: [{_: 'messageEntityTextUrl', offset, length: link.text.length, url: link.url}]
+    text: `${body}\n${linkLine}`,
+    entities: [{_: 'messageEntityTextUrl', offset: body.length + 1, length: link.text.length, url: link.url}]
   };
 }
 

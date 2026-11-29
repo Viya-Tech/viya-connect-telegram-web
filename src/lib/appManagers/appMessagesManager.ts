@@ -3228,7 +3228,9 @@ export class AppMessagesManager extends AppManager {
       // * a part of a longer text: text whatever it holds (a part that is a die alone is not sent as one)
       splitPart: boolean,
       // * the text as it is, with only the entities given: no markdown read out of it
-      noMarkdown: boolean
+      noMarkdown: boolean,
+      // * the outgoing message's random id, chosen by the caller to know it again (its first part's only)
+      randomId: string
     }>
   ): Promise<void> {
     let {peerId, text} = options;
@@ -3487,6 +3489,8 @@ export class AppMessagesManager extends AppManager {
             // * this part alone: the parts after it are sent again by their own requests
             this.sendText({
               ...options,
+              // * a new send: the cancelled one's random id isn't taken again
+              randomId: undefined,
               text: splitted[0],
               entities: partEntities,
               splitPart: options.splitPart || splitted.length > 1,
@@ -3521,6 +3525,7 @@ export class AppMessagesManager extends AppManager {
     for(let i = 1; i < splitted.length; ++i) {
       promises.push(this.sendText({
         ...options,
+        randomId: undefined,
         peerId,
         splitPart: true,
         text: splitted[i],
@@ -5213,6 +5218,7 @@ export class AppMessagesManager extends AppManager {
       viaBotId: BotId,
       groupId: string,
       replyMarkup: ReplyMarkup,
+      randomId: string
     }>
   ) {
     let postAuthor: string;
@@ -5260,7 +5266,7 @@ export class AppMessagesManager extends AppManager {
       date: options.scheduleDate || this.timeManager.getServerTime(),
       message: '',
       grouped_id: options.groupId,
-      random_id: randomLong(),
+      random_id: options.randomId || randomLong(),
       reply_to: this.generateReplyHeader(peerId, options.replyTo),
       via_bot_id: options.viaBotId,
       reply_markup: options.replyMarkup,

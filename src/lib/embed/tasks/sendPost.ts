@@ -1,5 +1,6 @@
-import {filter, firstValueFrom, fromEventPattern, map, merge, of, ReplaySubject, Subscription, take, timeout} from 'rxjs';
+import {filter, firstValueFrom, fromEventPattern, map, merge, Observable, of, ReplaySubject, Subscription, take, timeout} from 'rxjs';
 import type {Message} from '@layer';
+import {randomLong} from '@helpers/random';
 import getServerMessageId from '@appManagers/utils/messageId/getServerMessageId';
 import {ObjectURLScope} from '@helpers/objectUrl';
 import pause from '@helpers/schedulers/pause';
@@ -14,61 +15,82 @@ import type {PostFile} from '@lib/embed/types';
 /** Where a post goes: the group, as the account's managers reach it, and the message the first part answers. */
 export type PostTarget = {managers: AppManagers, peerId: PeerId, replyToMsgId?: number};
 
+type Appended = BroadcastEvents['history_append'];
 type Sent = BroadcastEvents['message_sent'];
 type Failed = BroadcastEvents['message_error'];
 
 /** Telegram refused the url behind a link: the part goes again with the link as plain text. */
 export const isUrlRefusal = (err: any) => URL_REFUSED.test(err?.type ?? '');
 
-/** Every send and send failure in the group from now on, kept until `stop`, so none is missed while a part goes out. */
+/**
+ * Every message put in the group, sent, or failed from now on, kept until `stop`, so none is missed while a part
+ * goes out. Each part is then found by its own temporary id, never by its text.
+ */
 function watchGroup(peerId: PeerId) {
+  const appended = new ReplaySubject<Appended>();
   const sent = new ReplaySubject<Sent>();
   const failed = new ReplaySubject<Failed>();
-  const events = <T extends 'message_sent' | 'message_error'>(name: T) => fromEventPattern<BroadcastEvents[T]>(
-    (handler) => rootScope.addEventListener(name, handler),
-    (handler) => rootScope.removeEventListener(name, handler)
-  );
+  const events = <T extends 'history_append' | 'message_sent' | 'message_error'>(name: T) =>
+    fromEventPattern<BroadcastEvents[T]>(
+      (handler) => rootScope.addEventListener(name, handler),
+      (handler) => rootScope.removeEventListener(name, handler)
+    );
   const subscription = new Subscription();
+  subscription.add(events('history_append').pipe(filter(({message}) => message?.peerId === peerId)).subscribe(appended));
   subscription.add(events('message_sent').pipe(filter(({message}) => message?.peerId === peerId)).subscribe(sent));
   subscription.add(events('message_error').pipe(filter((event) => event.peerId === peerId)).subscribe(failed));
-  return {sent, failed, stop: () => subscription.unsubscribe()};
+  return {appended, sent, failed, stop: () => subscription.unsubscribe()};
 }
 
 type GroupWatch = ReturnType<typeof watchGroup>;
 
-/** Takes a send Telegram refused out of the chat (its bubble with the error mark), as deleting it there would. */
-async function dropFailed(target: PostTarget, watch: GroupWatch, tempId?: number) {
-  const failedId = tempId ?? await firstValueFrom(watch.failed.pipe(
-    map((event) => event.tempId),
-    timeout({first: POST_ERROR_WAIT_MS, with: () => of(undefined as number)})
-  ));
-  if(failedId) await target.managers.appMessagesManager.deleteMessages(target.peerId, [failedId]).catch((): void => {});
+/** How the part with this temporary id went: its server id, or Telegram's refusal. */
+function outcomeOf(watch: GroupWatch, tempId: number): Observable<{id: number} | {error: ApiError}> {
+  return merge(
+    watch.sent.pipe(filter((event) => event.tempId === tempId), map((event) => ({id: getServerMessageId(event.mid)}))),
+    watch.failed.pipe(filter((event) => event.tempId === tempId), map((event) => ({error: event.error})))
+  ).pipe(take(1));
+}
+
+/** Takes our own send Telegram refused out of the chat (its bubble with the error mark), as deleting it there would. */
+async function dropFailed(target: PostTarget, tempId: number) {
+  if(tempId) await target.managers.appMessagesManager.deleteMessages(target.peerId, [tempId]).catch((): void => {});
 }
 
 /**
  * Sends the text, as it is (no markdown read out of it), with its entities, as a reply when `replyToMsgId` is set.
- * Gives back its server id, or null when it doesn't show in a few seconds. Rejects when the send fails; a link
- * Telegram refused is taken out of the chat first, for the plain one that follows.
+ * It's found again by a random id of its own. Gives back its server id, or null when it doesn't show in a few
+ * seconds. Rejects when the send fails; a link Telegram refused is taken out of the chat first (that message only),
+ * for the plain one that follows.
  */
 export async function sendTextPart(target: PostTarget, post: PostText): Promise<number | null> {
   const {managers, peerId, replyToMsgId} = target;
+  const randomId = randomLong();
   const watch = watchGroup(peerId);
-  try {
-    // * no threadId: a forum's message goes to its General topic (or the replied-to message's topic)
-    await managers.appMessagesManager.sendText({peerId, text: post.text, entities: post.entities, noMarkdown: true, replyToMsgId});
-  } catch(err) {
-    if(isUrlRefusal(err) && post.entities.length) await dropFailed(target, watch);
-    watch.stop();
-    throw err;
-  }
+  const tempId$ = watch.appended.pipe(
+    filter(({message}) => (message as Message.message).random_id === randomId),
+    map(({message}) => message.mid),
+    take(1)
+  );
+  const withinAMoment = <T>(source$: Observable<T>, wait: number) =>
+    firstValueFrom(source$.pipe(timeout({first: wait, with: () => of(undefined as T)})));
 
   try {
-    return await firstValueFrom(watch.sent.pipe(
-      filter(({message, tempMessage}) => [message, tempMessage].some((sent) => (sent as Message.message)?.message === post.text)),
-      map(({message}) => getServerMessageId(message.mid)),
-      take(1),
-      timeout({first: POST_TO_CHAT_ID_WAIT_MS, with: () => of(null)})
-    ));
+    // * no threadId: a forum's message goes to its General topic (or the replied-to message's topic)
+    const sending = managers.appMessagesManager.sendText({
+      peerId, text: post.text, entities: post.entities, noMarkdown: true, replyToMsgId, randomId
+    });
+    try {
+      await sending;
+    } catch(err) {
+      if(isUrlRefusal(err) && post.entities.length) await dropFailed(target, await withinAMoment(tempId$, POST_ERROR_WAIT_MS));
+      throw err;
+    }
+
+    const tempId = await withinAMoment(tempId$, POST_TO_CHAT_ID_WAIT_MS);
+    if(!tempId) return null;
+    const outcome = await withinAMoment(outcomeOf(watch, tempId), POST_TO_CHAT_ID_WAIT_MS);
+    return outcome && 'id' in outcome ? outcome.id : null;
   } finally {
     watch.stop();
   }
@@ -139,13 +161,9 @@ export async function sendFilePart(target: PostTarget, file: PostFile, caption?:
     const tempId = sending?.message?.mid;
     if(!tempId) throw new Error('NOT_SENT');
 
-    const outcome = await firstValueFrom(merge(
-      watch.sent.pipe(filter((event) => event.tempId === tempId), map((event) => ({id: getServerMessageId(event.mid)}))),
-      watch.failed.pipe(filter((event) => event.tempId === tempId), map((event) => ({error: event.error})))
-    ).pipe(take(1), timeout(POST_FILE_WAIT_MS)));
-
+    const outcome = await firstValueFrom(outcomeOf(watch, tempId).pipe(timeout(POST_FILE_WAIT_MS)));
     if('error' in outcome) {
-      if(isUrlRefusal(outcome.error) && caption?.entities.length) await dropFailed(target, watch, tempId);
+      if(isUrlRefusal(outcome.error) && caption?.entities.length) await dropFailed(target, tempId);
       throw outcome.error;
     }
 

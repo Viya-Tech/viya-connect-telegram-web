@@ -7,6 +7,10 @@ import {
   POST_TO_CHAT_TEXT_MAX
 } from '@lib/embed/tasks/constants';
 import {canLinkUrl, composePostText, planPost, postFileKind} from '@lib/embed/tasks/postContent';
+import {isOnServer} from '@lib/embed/tasks/taskMessage';
+import {isFromHostWindow} from '@lib/embed/hostWindow';
+import {canPostAs, stillOpensTab} from '@lib/embed/sessionRules';
+import type {HostSession} from '@lib/embed/types';
 import {parseHostRequest, parsePostToChat} from '@lib/embed/tasks/hostRequests';
 import {needsOpening} from '@lib/embed/tasks/openGroup';
 import {ChatType} from '@components/chat/chatType';
@@ -102,7 +106,8 @@ describe('Embedded tab: the host\'s post-to-chat', () => {
   });
 
   it('drops one whose reply id is no message id', () => {
-    for(const replyToMessageId of [0, -5, 1.5, '42', Number.MAX_SAFE_INTEGER + 1, NaN, Infinity, {}]) {
+    expect(parsePostToChat({...request, replyToMessageId: 2 ** 31 - 1})?.replyToMessageId).toBe(2 ** 31 - 1);
+    for(const replyToMessageId of [0, -5, 1.5, '42', 2 ** 31, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1, NaN, Infinity, {}]) {
       expect(parsePostToChat({...request, replyToMessageId}), String(replyToMessageId)).toBe(undefined);
     }
   });
@@ -278,6 +283,17 @@ describe('Embedded tab: how a post goes out', () => {
     expect(text.slice(entity.offset, entity.offset + entity.length)).toBe('📋 T-1');
   });
 
+  it('never makes a text longer than one message: the host\'s text gives way, the link keeps its line', () => {
+    for(const asTextUrl of [true, false]) {
+      const {text, entities} = composePostText('x'.repeat(POST_TO_CHAT_TEXT_MAX), link, asTextUrl);
+      expect(text).toHaveLength(POST_TO_CHAT_TEXT_MAX);
+      expect(text.endsWith(asTextUrl ? `…\n${link.text}` : `…\n${link.text} ${link.url}`)).toBe(true);
+      if(asTextUrl) expect(text.slice(entities[0].offset)).toBe(link.text);
+    }
+    expect(composePostText('x'.repeat(POST_TO_CHAT_TEXT_MAX), null, true).text).toHaveLength(POST_TO_CHAT_TEXT_MAX);
+    expect(composePostText('short', link, true, 20).text).toBe('short\n— T-122 Cement');
+  });
+
   it('puts the url beside the text when it can\'t be a link', () => {
     expect(composePostText('Slab poured', link, false)).toEqual({text: `Slab poured\n— T-122 Cement ${link.url}`, entities: []});
   });
@@ -292,7 +308,9 @@ describe('Embedded tab: how a post goes out', () => {
   });
 
   it('sends images as photos, Ogg voice notes as voice, other audio as audio, the rest as documents', () => {
-    expect(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'IMAGE/JPEG'].map(postFileKind)).toEqual(Array(5).fill('photo'));
+    expect(['image/jpeg', 'image/png', 'image/webp', 'IMAGE/JPEG'].map(postFileKind)).toEqual(Array(4).fill('photo'));
+    // * Telegram takes no GIF as a photo
+    expect(postFileKind('image/gif')).toBe('document');
     expect(postFileKind('audio/ogg')).toBe('voice');
     expect(postFileKind('audio/ogg; codecs=opus')).toBe('voice');
     expect(postFileKind('audio/webm')).toBe('audio');
@@ -308,5 +326,56 @@ describe('Embedded tab: how a post goes out', () => {
     expect(planPost(1024, 3, 1024)).toBe('caption');
     expect(planPost(1025, 1, 1024)).toBe('text-then-files');
     expect(planPost(3000, 1, 4096)).toBe('caption');
+  });
+});
+
+describe('Embedded tab: who may ask the tab to act', () => {
+  const host = {name: 'host'};
+  const sheet = {name: 'bleno sheet'};
+  const origins = new Set(['https://viya.example']);
+
+  it('takes requests only from the host\'s own window, at a trusted origin', () => {
+    expect(isFromHostWindow({source: host, origin: 'https://viya.example'}, [host], origins)).toBe(true);
+    // * another page of the same origin (Bleno's sheet framed in the tab) is not the host
+    expect(isFromHostWindow({source: sheet, origin: 'https://viya.example'}, [host], origins)).toBe(false);
+    expect(isFromHostWindow({source: host, origin: 'https://evil.example'}, [host], origins)).toBe(false);
+    expect(isFromHostWindow({source: null, origin: 'https://viya.example'}, [host], origins)).toBe(false);
+    expect(isFromHostWindow({source: host, origin: 'https://viya.example'}, [], origins)).toBe(false);
+  });
+});
+
+describe('Embedded tab: whose account may post', () => {
+  const session = (telegramId: string | null, userId = 'u1', tabKey = 'k1'): HostSession =>
+    ({state: 'signed_in', userId, telegramId, tabKey, accessToken: null});
+
+  it('keeps the tab open for the same person and key only', () => {
+    expect(stillOpensTab(session(null), 'u1', 'k1')).toBe(true);
+    expect(stillOpensTab(session(null, 'u1', null), 'u1', 'k1')).toBe(true);
+    expect(stillOpensTab(session(null, 'u2'), 'u1', 'k1')).toBe(false);
+    expect(stillOpensTab(session(null, 'u1', 'k2'), 'u1', 'k1')).toBe(false);
+    expect(stillOpensTab({state: 'signed_out'}, 'u1', 'k1')).toBe(false);
+    expect(stillOpensTab(undefined, 'u1', 'k1')).toBe(false);
+  });
+
+  it('posts as the linked account, or any while none is linked', () => {
+    expect(canPostAs(session('42'), '42')).toBe(true);
+    expect(canPostAs(session(null), '42')).toBe(true);
+    expect(canPostAs(session('42'), '43')).toBe(false);
+    expect(canPostAs(session(null), '')).toBe(false);
+    expect(canPostAs({state: 'signed_out'}, '42')).toBe(false);
+    expect(canPostAs(undefined, '42')).toBe(false);
+  });
+});
+
+describe('Embedded tab: which messages can go on a task', () => {
+  const message = (mid: number, pFlags = {}) => ({_: 'message', mid, pFlags} as any);
+
+  it('only one the server has', () => {
+    expect(isOnServer(message(4294967300))).toBe(true);
+    expect(isOnServer(message(1234))).toBe(true);
+    expect(isOnServer(message(4294967300.0001))).toBe(false);
+    expect(isOnServer(message(4294967300, {is_outgoing: true}))).toBe(false);
+    expect(isOnServer({_: 'messageService', mid: 1234, pFlags: {}} as any)).toBe(false);
+    expect(isOnServer(undefined)).toBe(false);
   });
 });
