@@ -7,14 +7,17 @@ import apiManagerProxy from '@lib/apiManagerProxy';
 import commonStateStorage from '@lib/commonStateStorage';
 import {PasscodeActions, usePasscodeActions} from '@lib/passcode/actions';
 import rootScope from '@lib/rootScope';
+import {bindManagersToSession} from '@lib/accounts/bindManagersToAccount';
+import getPeerActiveUsernames from '@appManagers/utils/peers/getPeerActiveUsernames';
 import LockScreenHotReloadGuardProvider from '@lib/solidjs/lockScreenHotReloadGuardProvider';
-import {getLastHostSession, onHostSession, sendToHost, setPostToChatHandler} from '@lib/embed/bridge';
+import {getLastHostSession, onHostSession, sendToHost, setPostToChatHandler, setTelegramState} from '@lib/embed/bridge';
 import {IDB} from '@lib/files/idb';
 import {EMBED_WIPE_RELOAD_WAIT_MS, HOST_SESSION_WAIT_MS} from '@lib/embed/constants';
 import {requestLinkProof} from '@lib/embed/proof';
 import {resetTab} from '@lib/embed/resetTab';
 import {EmbedStepTimeout, embedLog, timedStep} from '@lib/embed/steps';
 import postToChat from '@lib/embed/tasks/postToChat';
+import {SIGNED_OUT} from '@lib/embed/telegramState';
 import type {HostSession} from '@lib/embed/types';
 
 /**
@@ -26,6 +29,8 @@ import type {HostSession} from '@lib/embed/types';
 let tabKey: string;
 let signedInUserId: string;
 let wiping = false;
+/** Whether the host's posts may go out as this tab's Telegram account. */
+let canPost = false;
 
 /** The built-in passcode actions, run with the tab key as the passcode, so nothing about the encryption is copied. */
 function passcodeActions(): PasscodeActions {
@@ -80,6 +85,7 @@ async function resetAndReload() {
 
 /** A step of opening the saved session took too long: say so (here and to the host) and wait for the person. */
 function stuck(step: string): Promise<never> {
+  telegramUnavailable();
   sendToHost({type: 'stuck', step});
   showLockedScreen('stuck', {
     onRetry: () => location.reload(),
@@ -92,9 +98,37 @@ function waitForever() {
   return new Promise<never>(() => {});
 }
 
+/**
+ * No Telegram account to post as (locked, stuck, signed out of Telegram, or on its sign-in screen): the host's posts
+ * are answered "locked", and the host is told.
+ */
+function telegramUnavailable() {
+  canPost = false;
+  setPostToChatHandler(undefined);
+  setTelegramState(SIGNED_OUT);
+}
+
+/** Signed in and unlocked: the host's posts go to groups as this account now, and the host is told who it is. */
+async function telegramAvailable() {
+  const managers = bindManagersToSession(rootScope.managers);
+  canPost = true;
+  setPostToChatHandler(postToChat);
+  const self = await managers.appUsersManager.getSelf();
+  // * locked or signed out meanwhile: that's what the host was told, and stays told
+  if(!canPost) return;
+  setTelegramState({
+    signedIn: true,
+    account: {
+      id: String(rootScope.myId),
+      username: getPeerActiveUsernames(self)[0] ?? null,
+      firstName: self?.first_name ?? ''
+    }
+  });
+}
+
 /** Locks every Telegram tab of this browser: the worker reloads them and forgets the key. */
 function lockTab() {
-  setPostToChatHandler(undefined);
+  telegramUnavailable();
   showLockedScreen('locked');
   apiManagerProxy.invokeVoid('embedLock', undefined);
 }
@@ -139,6 +173,7 @@ export async function waitForHostUnlock(): Promise<void> {
   const session = await firstSession();
   if(session.state !== 'signed_in' || !session.tabKey) {
     showLockedScreen('locked');
+    telegramUnavailable();
     onHostSession((next) => {
       if(next.state === 'signed_in' && next.tabKey) location.reload();
     });
@@ -174,8 +209,7 @@ export async function waitForHostUnlock(): Promise<void> {
  */
 export async function onHostSignedIn() {
   if(!tabKey) return;
-  // * signed in and unlocked: the host's task updates may be posted to a group now
-  setPostToChatHandler(postToChat);
+  void telegramAvailable();
 
   const usingPasscode = await isUsingPasscode();
   if(!usingPasscode) {
@@ -198,6 +232,11 @@ export async function onHostSignedIn() {
 
 // * Telegram ended this tab's session: signing out of one signs out of all three
 hotListen(import.meta.hot, rootScope, 'logging_out', () => {
-  setPostToChatHandler(undefined);
+  telegramUnavailable();
   if(!wiping) sendToHost({type: 'signed-out'});
 });
+
+/** The tab opened on Telegram's sign-in screen: no account here to post as. */
+export function onTelegramSignInScreen() {
+  telegramUnavailable();
+}

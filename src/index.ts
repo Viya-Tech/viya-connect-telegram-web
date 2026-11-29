@@ -679,6 +679,9 @@ if(import.meta.env.DEV || import.meta.env.VITE_PREVIEW) {
 
     }
 
+    // * the host app's Telegram tab tells it there's no account here to post as (@lib/embed/tabLock)
+    if(IS_EMBEDDED) import('@lib/embed/tabLock').then(({onTelegramSignInScreen}) => onTelegramSignInScreen());
+
     const {mountAuthFlow} = await import('./pages/mountAuthFlow').catch(onStartImportFailed);
     const accountNumber = getCurrentAccount();
     mountAuthFlow(authState, {

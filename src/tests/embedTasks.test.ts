@@ -1,9 +1,11 @@
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 import type {Chat} from '@layer';
 import clipText from '@lib/embed/clipText';
 import {fromBotApiChatId, isChatOfKind, isGroupChat, toBotApiChatId} from '@lib/embed/tasks/chatIds';
 import {POST_TO_CHAT_TEXT_MAX} from '@lib/embed/tasks/constants';
-import {parsePostToChat} from '@lib/embed/tasks/hostRequests';
+import {parseHostRequest, parsePostToChat} from '@lib/embed/tasks/hostRequests';
+import {createTelegramStateReporter, isSameTelegramState, SIGNED_OUT} from '@lib/embed/telegramState';
+import type {TelegramState} from '@lib/embed/types';
 
 describe('Embedded tab: Bot API chat ids', () => {
   it('names a supergroup "-100" and its channel id, a basic group "-" and its id', () => {
@@ -70,7 +72,7 @@ describe('Embedded tab: the host\'s post-to-chat', () => {
   const request = {source: 'host', id: 'm1', type: 'post-to-chat', requestId: 'r1', chatId: '-1001234567890', text: 'Slab poured'};
 
   it('keeps a well-formed request, and only its fields', () => {
-    expect(parsePostToChat(request)).toEqual({requestId: 'r1', chatId: '-1001234567890', text: 'Slab poured'});
+    expect(parsePostToChat(request)).toEqual({requestId: 'r1', chatId: '-1001234567890', text: 'Slab poured', replyToMessageId: null});
     expect(parsePostToChat({...request, text: 'x'.repeat(POST_TO_CHAT_TEXT_MAX)})?.text.length).toBe(POST_TO_CHAT_TEXT_MAX);
   });
 
@@ -83,6 +85,18 @@ describe('Embedded tab: the host\'s post-to-chat', () => {
     expect(parsePostToChat({...request, chatId: -1001234567890})).toBe(undefined);
     expect(parsePostToChat({...request, text: undefined})).toBe(undefined);
     expect(parsePostToChat({...request, text: ['Slab poured']})).toBe(undefined);
+  });
+
+  it('takes a reply to a server message id, or none', () => {
+    expect(parsePostToChat({...request, replyToMessageId: 42})?.replyToMessageId).toBe(42);
+    expect(parsePostToChat({...request, replyToMessageId: null})?.replyToMessageId).toBe(null);
+    expect(parsePostToChat({...request, replyToMessageId: undefined})?.replyToMessageId).toBe(null);
+  });
+
+  it('drops one whose reply id is no message id', () => {
+    for(const replyToMessageId of [0, -5, 1.5, '42', Number.MAX_SAFE_INTEGER + 1, NaN, Infinity, {}]) {
+      expect(parsePostToChat({...request, replyToMessageId}), String(replyToMessageId)).toBe(undefined);
+    }
   });
 
   it('drops blank text and text longer than one message', () => {
@@ -108,5 +122,58 @@ describe('Embedded tab: clipped text', () => {
     // * 'ab' and a two-unit emoji: cutting at 4 would keep the emoji's first half
     expect(clipText('ab😀cd', 4)).toBe('ab…');
     expect(clipText('abc😀d', 4)).toBe('abc…');
+  });
+});
+
+describe('Embedded tab: the host\'s requests', () => {
+  it('tells a state request from a post, and drops the rest', () => {
+    expect(parseHostRequest({source: 'host', id: 'm2', type: 'state-request'})).toEqual({type: 'state-request'});
+    expect(parseHostRequest({type: 'post-to-chat', requestId: 'r', chatId: '-1', text: 'hi'})).toEqual({
+      type: 'post-to-chat',
+      request: {requestId: 'r', chatId: '-1', text: 'hi', replyToMessageId: null}
+    });
+    expect(parseHostRequest({type: 'post-to-chat', requestId: 'r', chatId: '-1', text: ''})).toBe(undefined);
+    expect(parseHostRequest({type: 'session'})).toBe(undefined);
+    expect(parseHostRequest(undefined)).toBe(undefined);
+  });
+});
+
+describe('Embedded tab: the Telegram state the host is told', () => {
+  const signedIn = (username: string | null = 'site_lead'): TelegramState => ({
+    signedIn: true,
+    account: {id: '42', username, firstName: 'Anu'}
+  });
+
+  it('compares states by what they say', () => {
+    expect(isSameTelegramState(signedIn(), signedIn())).toBe(true);
+    expect(isSameTelegramState(signedIn(), signedIn(null))).toBe(false);
+    expect(isSameTelegramState(signedIn(), SIGNED_OUT)).toBe(false);
+    expect(isSameTelegramState(SIGNED_OUT, {signedIn: false, account: null})).toBe(true);
+    expect(isSameTelegramState(SIGNED_OUT, undefined)).toBe(false);
+  });
+
+  it('never sends the same state twice in a row', () => {
+    const send = vi.fn();
+    const reporter = createTelegramStateReporter(send);
+    reporter.set(SIGNED_OUT);
+    reporter.set({signedIn: false, account: null});
+    reporter.set(signedIn());
+    reporter.set(signedIn());
+    reporter.set(SIGNED_OUT);
+    expect(send.mock.calls.map(([state]) => state.signedIn)).toEqual([false, true, false]);
+  });
+
+  it('answers a request with the state now, and says nothing before it knows', () => {
+    const send = vi.fn();
+    const reporter = createTelegramStateReporter(send);
+    reporter.answer();
+    expect(send).not.toHaveBeenCalled();
+    reporter.set(signedIn());
+    reporter.answer();
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenLastCalledWith(signedIn());
+    // * an answer counts as told: the same state set again isn't sent
+    reporter.set(signedIn());
+    expect(send).toHaveBeenCalledTimes(2);
   });
 });

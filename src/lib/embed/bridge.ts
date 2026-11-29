@@ -6,8 +6,9 @@ import pause from '@helpers/schedulers/pause';
 import {TELEGRAM_SOURCE, HOST_CHANNEL, HOST_ORIGINS, HOST_SEEN_IDS_LIMIT, HOST_SOURCE, IS_EMBEDDED} from '@lib/embed/constants';
 import answerInOneTab from '@lib/embed/tasks/answerInOneTab';
 import {POST_TO_CHAT_LOCKED_DELAY_MS} from '@lib/embed/tasks/constants';
-import {parsePostToChat} from '@lib/embed/tasks/hostRequests';
-import type {ChatPosted, HostOutgoing, HostSession, PostToChatRequest} from '@lib/embed/types';
+import {parseHostRequest} from '@lib/embed/tasks/hostRequests';
+import {createTelegramStateReporter} from '@lib/embed/telegramState';
+import type {ChatPosted, HostOutgoing, HostSession, PostToChatRequest, TelegramState} from '@lib/embed/types';
 
 /** Posts the host's text as the Telegram account signed in to this tab (`@lib/embed/tasks/postToChat`). */
 export type PostToChatHandler = (request: PostToChatRequest) => Promise<ChatPosted>;
@@ -18,6 +19,9 @@ let channel: BroadcastChannel;
 let lastSession: HostSession;
 /** Set while a Telegram account is signed in and unlocked here; until then every `post-to-chat` is answered "locked". */
 let postToChatHandler: PostToChatHandler;
+
+/** Whether a Telegram account is signed in and unlocked here, as the host was told. */
+const telegramState = createTelegramStateReporter((state) => sendToHost({type: 'telegram-state', ...state}));
 
 const LOCKED: ChatPosted = {ok: false, messageId: null, reason: 'locked'};
 const FAILED: ChatPosted = {ok: false, messageId: null, reason: 'failed'};
@@ -65,10 +69,11 @@ async function onPostToChat(request: PostToChatRequest) {
   if(posted) sendToHost({type: 'chat-posted', requestId: request.requestId, ...posted});
 }
 
-/** Only the host app's own `session` and `post-to-chat` messages, from its origin, each once. */
+const HOST_TYPES = new Set(['session', 'post-to-chat', 'state-request']);
+
+/** Only the host app's own `session`, `post-to-chat` and `state-request` messages, from its origin, each once. */
 function onMessage(data: any) {
-  if(data?.source !== HOST_SOURCE || typeof data.id !== 'string') return;
-  if(data.type !== 'session' && data.type !== 'post-to-chat') return;
+  if(data?.source !== HOST_SOURCE || typeof data.id !== 'string' || !HOST_TYPES.has(data.type)) return;
   if(!firstDelivery(data.id)) return;
 
   if(data.type === 'session') {
@@ -77,8 +82,10 @@ function onMessage(data: any) {
   }
 
   // * the chat menu loads the bridge in every build: only the host app's build answers
-  const request = IS_EMBEDDED && parsePostToChat(data);
-  if(request) void onPostToChat(request);
+  const hostRequest = IS_EMBEDDED && parseHostRequest(data);
+  if(!hostRequest) return;
+  if(hostRequest.type === 'state-request') telegramState.answer();
+  else void onPostToChat(hostRequest.request);
 }
 
 hotEffect(import.meta.hot, () => {
@@ -142,4 +149,9 @@ export function hostSession$() {
 /** Who posts the host's `post-to-chat` texts: set once a Telegram account is signed in and unlocked, cleared when it isn't. */
 export function setPostToChatHandler(handler: PostToChatHandler | undefined) {
   postToChatHandler = handler;
+}
+
+/** Tells the host whether a Telegram account is signed in and unlocked here (once per change). */
+export function setTelegramState(state: TelegramState) {
+  telegramState.set(state);
 }

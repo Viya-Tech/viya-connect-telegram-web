@@ -36,6 +36,12 @@ export type HostOutgoing = {
   chat: TaskChat,
   message: TaskMessage
 } | ({
+  /**
+   * Whether a Telegram account is signed in and unlocked here, so the tab can post as it: sent when that changes,
+   * and as the answer to the host's `state-request`.
+   */
+  type: 'telegram-state'
+} & TelegramState) | ({
   /** The answer to the host's `post-to-chat`. */
   type: 'chat-posted',
   requestId: string
@@ -59,8 +65,18 @@ export type TaskMessage = {
   replyToText: string | null
 };
 
-/** The host asks to post `text` into the group `chatId` as the Telegram account signed in to this tab. */
-export type PostToChatRequest = {requestId: string, chatId: string, text: string};
+/** The Telegram account signed in to this tab. */
+export type TelegramAccount = {id: string, username: string | null, firstName: string};
+
+export type TelegramState =
+  | {signedIn: true, account: TelegramAccount}
+  | {signedIn: false, account: null};
+
+/**
+ * The host asks to post `text` into the group `chatId` as the Telegram account signed in to this tab, as a reply to
+ * the message `replyToMessageId` (a server id in that group) when it's set.
+ */
+export type PostToChatRequest = {requestId: string, chatId: string, text: string, replyToMessageId: number | null};
 
 export type ChatPostedReason = 'locked' | 'no-chat' | 'not-group' | 'failed';
 
