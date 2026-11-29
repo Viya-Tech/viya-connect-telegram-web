@@ -8,12 +8,13 @@ import commonStateStorage from '@lib/commonStateStorage';
 import {PasscodeActions, usePasscodeActions} from '@lib/passcode/actions';
 import rootScope from '@lib/rootScope';
 import LockScreenHotReloadGuardProvider from '@lib/solidjs/lockScreenHotReloadGuardProvider';
-import {getLastHostSession, onHostSession, sendToHost} from '@lib/embed/bridge';
+import {getLastHostSession, onHostSession, sendToHost, setPostToChatHandler} from '@lib/embed/bridge';
 import {IDB} from '@lib/files/idb';
 import {EMBED_WIPE_RELOAD_WAIT_MS, HOST_SESSION_WAIT_MS} from '@lib/embed/constants';
 import {requestLinkProof} from '@lib/embed/proof';
 import {resetTab} from '@lib/embed/resetTab';
 import {EmbedStepTimeout, embedLog, timedStep} from '@lib/embed/steps';
+import postToChat from '@lib/embed/tasks/postToChat';
 import type {HostSession} from '@lib/embed/types';
 
 /**
@@ -93,6 +94,7 @@ function waitForever() {
 
 /** Locks every Telegram tab of this browser: the worker reloads them and forgets the key. */
 function lockTab() {
+  setPostToChatHandler(undefined);
   showLockedScreen('locked');
   apiManagerProxy.invokeVoid('embedLock', undefined);
 }
@@ -167,11 +169,13 @@ export async function waitForHostUnlock(): Promise<void> {
 }
 
 /**
- * Signed in to Telegram (a fresh QR or phone login, or a boot that already was): encrypts the stored session with
- * the tab key, then checks this Telegram account against the one linked in Signal.
+ * Signed in to Telegram (a fresh QR or phone login, or a boot that already was): takes the host's posts to groups,
+ * encrypts the stored session with the tab key, then checks this Telegram account against the one linked in Signal.
  */
 export async function onHostSignedIn() {
   if(!tabKey) return;
+  // * signed in and unlocked: the host's task updates may be posted to a group now
+  setPostToChatHandler(postToChat);
 
   const usingPasscode = await isUsingPasscode();
   if(!usingPasscode) {
@@ -194,5 +198,6 @@ export async function onHostSignedIn() {
 
 // * Telegram ended this tab's session: signing out of one signs out of all three
 hotListen(import.meta.hot, rootScope, 'logging_out', () => {
+  setPostToChatHandler(undefined);
   if(!wiping) sendToHost({type: 'signed-out'});
 });

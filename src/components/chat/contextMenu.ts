@@ -37,6 +37,7 @@ import filterAsync from '@helpers/array/filterAsync';
 import appDownloadManager, {DownloadBlob} from '@lib/appDownloadManager';
 import {IS_EMBEDDED} from '@lib/embed/constants';
 import {blenoModeOf} from '@lib/embed/bleno/blenoMode';
+import {sendTaskUpdate} from '@lib/embed/tasks/taskUpdate';
 import {NULL_PEER_ID, REPLIES_PEER_ID, SERVICE_PEER_ID} from '@appManagers/constants';
 import {MessagesStorageKey, MyMessage} from '@appManagers/appMessagesManager';
 import replaceContent from '@helpers/dom/replaceContent';
@@ -1100,6 +1101,17 @@ export default class ChatContextMenu {
         this.message?._ === 'message' &&
         this.peerId === this.chat.peerId &&
         !!this.chat.input?.messageInput &&
+        this.chat.type !== ChatType.Scheduled
+    }, {
+      // * the host app's build: a group's message goes to the host, which asks which of the site's tasks it goes on
+      icon: 'checklist_add',
+      text: 'Embed.Task.Add',
+      onClick: () => sendTaskUpdate(this.chat.managers, {peerId: this.chat.peerId, isChannel: this.chat.isChannel}, this.message as Message.message),
+      verify: () => IS_EMBEDDED &&
+        this.message?._ === 'message' &&
+        this.peerId === this.chat.peerId &&
+        this.chat.isAnyGroup &&
+        !this.chat.isMonoforum &&
         this.chat.type !== ChatType.Scheduled
     }, {
       icon: 'bubblereply',
