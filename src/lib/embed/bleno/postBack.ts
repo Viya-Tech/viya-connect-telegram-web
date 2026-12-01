@@ -1,6 +1,7 @@
 import {catchError, defer, from, map, Observable, of, switchMap} from 'rxjs';
 import confirmationPopup from '@components/confirmationPopup';
 import getPeerTitle from '@components/wrappers/getPeerTitle';
+import clipText from '@lib/embed/clipText';
 import {POST_PREVIEW_CHARS} from '@lib/embed/bleno/constants';
 import type {BlenoChatTarget} from '@lib/embed/bleno/chatContext';
 import type {SheetMessageOf} from '@lib/embed/bleno/types';
@@ -9,7 +10,7 @@ type PostRequest = SheetMessageOf<'post-request'>;
 
 const preview = (request: PostRequest) => request.file ?
   request.file.name :
-  `“${request.text.length > POST_PREVIEW_CHARS ? `${request.text.slice(0, POST_PREVIEW_CHARS - 1)}…` : request.text}”`;
+  `“${clipText(request.text, POST_PREVIEW_CHARS)}”`;
 
 /** "Send to <chat>?" in Telegram's own dialog. Completes with true on Send, false on Cancel. */
 function confirm$(target: BlenoChatTarget, request: PostRequest): Observable<boolean> {

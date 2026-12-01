@@ -5890,6 +5890,7 @@ const lang = {
   'Embed.Stuck.Reset': 'Reset Telegram tab',
   'Embed.Blocked.Title': 'Finishing the reset',
   'Embed.Blocked.Text': 'Close this app’s other tabs to finish. Telegram opens here once they’re closed.',
+  'Embed.Task.Add': 'Add to a task',
   'Bleno.Name': 'Bleno',
   'Bleno.Suggest.Hint': 'Ask about this chat',
   'Bleno.Add': 'Add to Bleno',

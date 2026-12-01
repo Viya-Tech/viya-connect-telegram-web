@@ -7,13 +7,18 @@ import apiManagerProxy from '@lib/apiManagerProxy';
 import commonStateStorage from '@lib/commonStateStorage';
 import {PasscodeActions, usePasscodeActions} from '@lib/passcode/actions';
 import rootScope from '@lib/rootScope';
+import {bindManagersToSession} from '@lib/accounts/bindManagersToAccount';
+import getPeerActiveUsernames from '@appManagers/utils/peers/getPeerActiveUsernames';
 import LockScreenHotReloadGuardProvider from '@lib/solidjs/lockScreenHotReloadGuardProvider';
-import {getLastHostSession, onHostSession, sendToHost} from '@lib/embed/bridge';
+import {getLastHostSession, onHostSession, sendToHost, setPostToChatHandler, setTelegramState} from '@lib/embed/bridge';
 import {IDB} from '@lib/files/idb';
 import {EMBED_WIPE_RELOAD_WAIT_MS, HOST_SESSION_WAIT_MS} from '@lib/embed/constants';
 import {requestLinkProof} from '@lib/embed/proof';
 import {resetTab} from '@lib/embed/resetTab';
 import {EmbedStepTimeout, embedLog, timedStep} from '@lib/embed/steps';
+import postToChat from '@lib/embed/tasks/postToChat';
+import {SIGNED_OUT} from '@lib/embed/telegramState';
+import {canPostAs, stillOpensTab} from '@lib/embed/sessionRules';
 import type {HostSession} from '@lib/embed/types';
 
 /**
@@ -25,6 +30,10 @@ import type {HostSession} from '@lib/embed/types';
 let tabKey: string;
 let signedInUserId: string;
 let wiping = false;
+/** A Telegram account is signed in here and the tab is unlocked. */
+let telegramSignedIn = false;
+/** The Telegram account the host's posts go out as, while they may; undefined while they may not. */
+let postingAccount: string;
 
 /** The built-in passcode actions, run with the tab key as the passcode, so nothing about the encryption is copied. */
 function passcodeActions(): PasscodeActions {
@@ -79,6 +88,7 @@ async function resetAndReload() {
 
 /** A step of opening the saved session took too long: say so (here and to the host) and wait for the person. */
 function stuck(step: string): Promise<never> {
+  telegramUnavailable();
   sendToHost({type: 'stuck', step});
   showLockedScreen('stuck', {
     onRetry: () => location.reload(),
@@ -91,8 +101,52 @@ function waitForever() {
   return new Promise<never>(() => {});
 }
 
+/** No posts: they're answered "locked", and the host is told there's no account here to post as. */
+function stopPosting() {
+  postingAccount = undefined;
+  setPostToChatHandler(undefined);
+  setTelegramState(SIGNED_OUT);
+}
+
+/**
+ * No Telegram account to post as (locked, stuck, signed out of Telegram, or on its sign-in screen): the host's posts
+ * are answered "locked", and the host is told.
+ */
+function telegramUnavailable() {
+  telegramSignedIn = false;
+  stopPosting();
+}
+
+/** The host's posts go to groups as `accountId` now (only while it's still the account here), and the host is told. */
+async function startPosting(accountId: string) {
+  const managers = bindManagersToSession(rootScope.managers);
+  postingAccount = accountId;
+  setPostToChatHandler((request) => postToChat(request, accountId));
+  const self = await managers.appUsersManager.getSelf();
+  // * stopped or another account meanwhile: that's what the host was told, and stays told
+  if(postingAccount !== accountId) return;
+  setTelegramState({
+    signedIn: true,
+    account: {id: accountId, username: getPeerActiveUsernames(self)[0] ?? null, firstName: self?.first_name ?? ''}
+  });
+}
+
+/**
+ * Whether the host's posts may go out, checked again: only with a Telegram account signed in here, the host's
+ * person still the one who opened the tab, and the account the one linked to them (or none linked yet). Another
+ * account (the host linked someone else, or the tab switched) stops them.
+ */
+function checkPosting() {
+  const accountId = rootScope.myId ? String(rootScope.myId) : '';
+  const session = getLastHostSession();
+  const allowed = telegramSignedIn && stillOpensTab(session, signedInUserId, tabKey) && canPostAs(session, accountId);
+  if(!allowed) stopPosting();
+  else if(postingAccount !== accountId) void startPosting(accountId);
+}
+
 /** Locks every Telegram tab of this browser: the worker reloads them and forgets the key. */
 function lockTab() {
+  telegramUnavailable();
   showLockedScreen('locked');
   apiManagerProxy.invokeVoid('embedLock', undefined);
 }
@@ -120,9 +174,9 @@ async function wipeTab(): Promise<never> {
 
 function followSessions() {
   onHostSession((session) => {
-    const isOtherPerson = session.state === 'signed_out' || session.userId !== signedInUserId;
-    const isNewKey = session.state === 'signed_in' && !!session.tabKey && session.tabKey !== tabKey;
-    if(isOtherPerson || isNewKey) lockTab();
+    if(!stillOpensTab(session, signedInUserId, tabKey)) lockTab();
+    // * the person linked another account, or this one, since: the posts follow
+    else checkPosting();
   });
 }
 
@@ -137,6 +191,7 @@ export async function waitForHostUnlock(): Promise<void> {
   const session = await firstSession();
   if(session.state !== 'signed_in' || !session.tabKey) {
     showLockedScreen('locked');
+    telegramUnavailable();
     onHostSession((next) => {
       if(next.state === 'signed_in' && next.tabKey) location.reload();
     });
@@ -161,17 +216,27 @@ export async function waitForHostUnlock(): Promise<void> {
     return await stuck('unlock');
   }
 
+  // * the host may have signed out, or someone else in, while the tab unlocked
+  if(!stillOpensTab(getLastHostSession(), signedInUserId, tabKey)) {
+    embedLog('unlock', 'the host\'s session changed meanwhile: locking');
+    lockTab();
+    return waitForever();
+  }
+
   embedLog('unlock', 'open');
   hideLockedScreen();
   followSessions();
 }
 
 /**
- * Signed in to Telegram (a fresh QR or phone login, or a boot that already was): encrypts the stored session with
- * the tab key, then checks this Telegram account against the one linked in Signal.
+ * Signed in to Telegram (a fresh QR or phone login, or a boot that already was): takes the host's posts to groups when
+ * this account may post (`checkPosting`), encrypts the stored session with the tab key, then checks this Telegram
+ * account against the one linked in Signal.
  */
 export async function onHostSignedIn() {
   if(!tabKey) return;
+  telegramSignedIn = true;
+  checkPosting();
 
   const usingPasscode = await isUsingPasscode();
   if(!usingPasscode) {
@@ -194,5 +259,17 @@ export async function onHostSignedIn() {
 
 // * Telegram ended this tab's session: signing out of one signs out of all three
 hotListen(import.meta.hot, rootScope, 'logging_out', () => {
+  telegramUnavailable();
   if(!wiping) sendToHost({type: 'signed-out'});
+});
+
+/** The tab opened on Telegram's sign-in screen: no account here to post as. */
+export function onTelegramSignInScreen() {
+  telegramUnavailable();
+}
+
+// * the tab shows another account now: no posts until it's checked again
+hotListen(import.meta.hot, rootScope, 'account_switched', () => {
+  stopPosting();
+  checkPosting();
 });

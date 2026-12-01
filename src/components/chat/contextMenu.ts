@@ -37,6 +37,10 @@ import filterAsync from '@helpers/array/filterAsync';
 import appDownloadManager, {DownloadBlob} from '@lib/appDownloadManager';
 import {IS_EMBEDDED} from '@lib/embed/constants';
 import {blenoModeOf} from '@lib/embed/bleno/blenoMode';
+import {blenoLogo} from '@lib/embed/bleno/blenoLogo';
+import blenoStyles from '@lib/embed/bleno/blenoMode.module.scss';
+import {sendTaskUpdate} from '@lib/embed/tasks/taskUpdate';
+import {isOnServer} from '@lib/embed/tasks/taskMessage';
 import {NULL_PEER_ID, REPLIES_PEER_ID, SERVICE_PEER_ID} from '@appManagers/constants';
 import {MessagesStorageKey, MyMessage} from '@appManagers/appMessagesManager';
 import replaceContent from '@helpers/dom/replaceContent';
@@ -1092,14 +1096,27 @@ export default class ChatContextMenu {
         (this.chat.bubbles.canForward(this.message) || this.chat.canSend())/* ,
       cancelEvent: true */
     }, {
-      // * the host app's build: the message (and its file) goes into the Bleno sheet of this chat
-      icon: 'ai_filled',
+      // * the host app's build: the message (and its file) goes into the Bleno sheet of this chat, by Bleno's own mark
+      iconElement: blenoLogo(blenoStyles.menuLogo),
       text: 'Bleno.Add',
       onClick: () => blenoModeOf(this.chat.input).add(this.mid),
       verify: () => IS_EMBEDDED &&
         this.message?._ === 'message' &&
         this.peerId === this.chat.peerId &&
         !!this.chat.input?.messageInput &&
+        this.chat.type !== ChatType.Scheduled
+    }, {
+      // * the host app's build: a group's message goes to the host, which asks which of the site's tasks it goes on
+      icon: 'checklist_add',
+      text: 'Embed.Task.Add',
+      onClick: () => sendTaskUpdate(this.chat.managers, {peerId: this.chat.peerId, isChannel: this.chat.isChannel}, this.message as Message.message),
+      verify: () => IS_EMBEDDED &&
+        isOnServer(this.message) &&
+        // * protected content stays in Telegram, as with Copy and Forward
+        !this.noForwards &&
+        this.peerId === this.chat.peerId &&
+        this.chat.isAnyGroup &&
+        !this.chat.isMonoforum &&
         this.chat.type !== ChatType.Scheduled
     }, {
       icon: 'bubblereply',

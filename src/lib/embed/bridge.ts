@@ -2,13 +2,27 @@ import {Observable} from 'rxjs';
 import {hotEffect} from '@helpers/hotModule';
 import {randomLong} from '@helpers/random';
 
-import {TELEGRAM_SOURCE, HOST_CHANNEL, HOST_ORIGINS, HOST_SEEN_IDS_LIMIT, HOST_SOURCE} from '@lib/embed/constants';
-import type {HostOutgoing, HostSession} from '@lib/embed/types';
+import {TELEGRAM_SOURCE, HOST_CHANNEL, HOST_ORIGINS, HOST_SEEN_IDS_LIMIT, HOST_SOURCE, IS_EMBEDDED} from '@lib/embed/constants';
+import {isFromHostWindow} from '@lib/embed/hostWindow';
+import {parseHostRequest} from '@lib/embed/tasks/hostRequests';
+import {createTelegramStateReporter} from '@lib/embed/telegramState';
+import type {ChatPosted, HostOutgoing, HostSession, PostToChatRequest, TelegramState} from '@lib/embed/types';
+
+/** Posts the host's text as the Telegram account signed in to this tab (`@lib/embed/tasks/postToChat`). */
+export type PostToChatHandler = (request: PostToChatRequest) => Promise<ChatPosted>;
 
 const seenIds: string[] = [];
 const listeners = new Set<(session: HostSession) => void>();
 let channel: BroadcastChannel;
 let lastSession: HostSession;
+/** Set while a Telegram account is signed in and unlocked here; until then every `post-to-chat` is answered "locked". */
+let postToChatHandler: PostToChatHandler;
+
+/** Whether a Telegram account is signed in and unlocked here, as the host was told. */
+const telegramState = createTelegramStateReporter((state) => sendToHostWindow({type: 'telegram-state', ...state}));
+
+const LOCKED: ChatPosted = {ok: false, messageId: null, reason: 'locked'};
+const FAILED: ChatPosted = {ok: false, messageId: null, reason: 'failed'};
 
 function firstDelivery(id: string) {
   if(seenIds.includes(id)) return false;
@@ -36,11 +50,7 @@ function toSession(data: any): HostSession {
   };
 }
 
-/** Only the host app's own `session` messages, from its origin, each once. */
-function onMessage(data: any) {
-  if(data?.source !== HOST_SOURCE || data.type !== 'session' || typeof data.id !== 'string') return;
-  if(!firstDelivery(data.id)) return;
-
+function onSession(data: any) {
   const session = toSession(data);
   if(!session) return;
 
@@ -48,11 +58,42 @@ function onMessage(data: any) {
   listeners.forEach((listener) => listener(session));
 }
 
+/** Only the host's own window asks, so only this tab answers: posted as the account, or "locked". */
+async function onPostToChat(request: PostToChatRequest) {
+  const handler = postToChatHandler;
+  const posted = await (handler ? handler(request) : Promise.resolve(LOCKED)).catch((): ChatPosted => FAILED);
+  sendToHostWindow({type: 'chat-posted', requestId: request.requestId, ...posted});
+}
+
+/** What the host asks of the tab: only from its own window, never over the channel, which any page of the origin has. */
+const HOST_REQUESTS = new Set(['post-to-chat', 'state-request']);
+
+/**
+ * Only the host app's own messages, each once: `session` from a trusted origin or the channel (a sign-out reaches
+ * every tab), `post-to-chat` and `state-request` only from the host's own window.
+ */
+function onMessage(data: any, fromHostWindow: boolean) {
+  if(data?.source !== HOST_SOURCE || typeof data.id !== 'string') return;
+  if(data.type !== 'session' && !(HOST_REQUESTS.has(data.type) && fromHostWindow)) return;
+  if(!firstDelivery(data.id)) return;
+
+  if(data.type === 'session') {
+    onSession(data);
+    return;
+  }
+
+  // * the chat menu loads the bridge in every build: only the host app's build answers
+  const hostRequest = IS_EMBEDDED && parseHostRequest(data);
+  if(!hostRequest) return;
+  if(hostRequest.type === 'state-request') telegramState.answer();
+  else void onPostToChat(hostRequest.request);
+}
+
 hotEffect(import.meta.hot, () => {
   const onWindowMessage = (event: MessageEvent) => {
-    if(HOST_ORIGINS.has(event.origin)) onMessage(event.data);
+    if(HOST_ORIGINS.has(event.origin)) onMessage(event.data, isFromHostWindow(event, hostWindows(), HOST_ORIGINS));
   };
-  const onChannelMessage = (event: MessageEvent) => onMessage(event.data);
+  const onChannelMessage = (event: MessageEvent) => onMessage(event.data, false);
 
   window.addEventListener('message', onWindowMessage);
   channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(HOST_CHANNEL);
@@ -74,17 +115,30 @@ function hostTargetOrigins(): string[] {
   return parent && HOST_ORIGINS.has(parent) ? [parent] : [...HOST_ORIGINS];
 }
 
+/** The host app's own windows: the frame's parent, and the popup's opener. */
+function hostWindows(): Window[] {
+  return [window.parent !== window ? window.parent : undefined, window.opener as Window].filter(Boolean);
+}
+
+function postToHostWindows(payload: object) {
+  for(const target of hostWindows()) {
+    try {
+      hostTargetOrigins().forEach((origin) => target.postMessage(payload, origin));
+    } catch(err) {
+      // * the opener navigated away or closed
+    }
+  }
+}
+
+/** Only to the frame's parent or the popup's opener: what no other page of the origin may read (a message, an account). */
+export function sendToHostWindow(message: HostOutgoing) {
+  postToHostWindows({source: TELEGRAM_SOURCE, id: randomLong(), ...message});
+}
+
 /** To the frame's parent or the popup's opener, and the channel: the host app drops the copy it already has. */
 export function sendToHost(message: HostOutgoing) {
   const payload = {source: TELEGRAM_SOURCE, id: randomLong(), ...message};
-  for(const target of [window.parent !== window ? window.parent : undefined, window.opener as Window]) {
-    try {
-      hostTargetOrigins().forEach((origin) => target?.postMessage(payload, origin));
-    } catch(err) {
-      // * the opener navigated away or closed: the channel still carries it
-    }
-  }
-
+  postToHostWindows(payload);
   channel?.postMessage(payload);
 }
 
@@ -104,4 +158,14 @@ export function hostSession$() {
     if(lastSession) subscriber.next(lastSession);
     return onHostSession((session) => subscriber.next(session));
   });
+}
+
+/** Who posts the host's `post-to-chat` texts: set once a Telegram account is signed in and unlocked, cleared when it isn't. */
+export function setPostToChatHandler(handler: PostToChatHandler | undefined) {
+  postToChatHandler = handler;
+}
+
+/** Tells the host whether a Telegram account is signed in and unlocked here (once per change). */
+export function setTelegramState(state: TelegramState) {
+  telegramState.set(state);
 }

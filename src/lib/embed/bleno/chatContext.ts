@@ -2,6 +2,7 @@ import {defaultIfEmpty, defer, forkJoin, from, map, Observable, of, switchMap} f
 import type {Message} from '@layer';
 import type {AppManagers} from '@lib/managers';
 import getPeerTitle from '@components/wrappers/getPeerTitle';
+import clipText from '@lib/embed/clipText';
 import {CHAT_PAGE_MAX, CHAT_PAGE_SIZE, MESSAGE_TEXT_MAX} from '@lib/embed/bleno/constants';
 import {describeFile} from '@lib/embed/bleno/chatFile';
 import type {BlenoChatInfo, BlenoChatMessage, BlenoChatPage} from '@lib/embed/bleno/types';
@@ -9,7 +10,6 @@ import type {BlenoChatInfo, BlenoChatMessage, BlenoChatPage} from '@lib/embed/bl
 /** The chat a Bleno sheet is about. */
 export type BlenoChatTarget = {managers: AppManagers, peerId: PeerId, threadId?: number, myId: PeerId};
 
-const clip = (text: string) => text.length > MESSAGE_TEXT_MAX ? `${text.slice(0, MESSAGE_TEXT_MAX - 1)}…` : text;
 const title$ = (peerId: PeerId) => defer(() => from(getPeerTitle({peerId, plainText: true})));
 
 /** The names of everyone who wrote these messages, each looked up once. */
@@ -29,7 +29,7 @@ export function toBlenoMessage(message: Message.message, sender: string): BlenoC
     id: message.mid,
     sender,
     date: message.date,
-    text: clip(message.message || ''),
+    text: clipText(message.message || '', MESSAGE_TEXT_MAX),
     ...(replyTo && {replyTo}),
     ...(file && {files: [file]})
   };
